@@ -29,7 +29,7 @@
 <div class="panel">
   <div class="panel-heading">
     <i class="icon-envelope"></i>
-    HDCartReminder — Relance Panier Manuelle
+    HDCartReminder — Relance Panier (Manuelle &amp; Auto CRON)
     <span class="badge" style="margin-left:8px;">v{$omcr_version|escape:'html':'UTF-8'} · PS 1.7.7+</span>
   </div>
 
@@ -63,6 +63,16 @@
     <li class="{if $omcr_active_tab == 'history'}active{/if}">
       <a href="{$omcr_module_url|escape:'html':'UTF-8'}&omcr_tab=history">
         <i class="icon-time"></i> Historique &amp; Conversions ({$omcr_history|@count})
+      </a>
+    </li>
+    <li class="{if $omcr_active_tab == 'cron'}active{/if}">
+      <a href="{$omcr_module_url|escape:'html':'UTF-8'}&omcr_tab=cron">
+        <i class="icon-refresh"></i> Relance auto (CRON)
+        {if $omcr_cron.enabled}
+          <span class="omcr-badge-ok" style="margin-left:4px;">ACTIF</span>
+        {else}
+          <span class="omcr-badge-lang" style="margin-left:4px;">INACTIF</span>
+        {/if}
       </a>
     </li>
     <li class="{if $omcr_active_tab == 'settings'}active{/if}">
@@ -383,6 +393,7 @@
           <thead>
             <tr>
               <th>Date d'envoi</th>
+              <th>Mode</th>
               <th>Panier</th>
               <th>Client</th>
               <th class="text-right">Panier TTC</th>
@@ -394,6 +405,13 @@
             {foreach from=$omcr_history item=h}
               <tr>
                 <td>{$h.date_sent|escape:'html':'UTF-8'}</td>
+                <td>
+                  {if isset($h.source) && $h.source == 'cron'}
+                    <span class="omcr-badge-info">Auto (CRON)</span>
+                  {else}
+                    <span class="omcr-badge-lang">Manuel</span>
+                  {/if}
+                </td>
                 <td>#{$h.id_cart|intval}</td>
                 <td>
                   <strong>{$h.firstname|escape:'html':'UTF-8'} {$h.lastname|escape:'html':'UTF-8'}</strong>
@@ -448,7 +466,176 @@
       </table>
     {/if}
 
-  {* ==================== TAB 3 : SETTINGS & TEST EMAIL ==================== *}
+  {* ==================== TAB 3 : AUTOMATED CRON REMINDERS ==================== *}
+  {elseif $omcr_active_tab == 'cron'}
+    <div class="omcr-protection-bar">
+      <i class="icon-shield"></i>
+      <strong>Mode automatique respectueux (anti-harcèlement) :</strong>
+      1 seule relance maximum par panier (jamais de renvoi automatique) · respect strict du délai de repos client (<strong>{$omcr_protection.cooldown_days|intval} j</strong>) ·
+      exclusion temps réel si commande passée entre-temps · respect des désinscriptions RGPD · verrou anti-chevauchement.
+      <a href="{$omcr_module_url|escape:'html':'UTF-8'}&omcr_tab=settings#omcr-protection-settings" style="margin-left:8px;">Régler le cooldown</a>
+    </div>
+
+    <form method="post" action="{$omcr_module_url|escape:'html':'UTF-8'}&omcr_tab=cron">
+      <input type="hidden" name="omcr_token" value="{$omcr_token|escape:'html':'UTF-8'}">
+
+      <div class="omcr-protection-box">
+        <div class="checkbox" style="margin-top:0;margin-bottom:14px;">
+          <label style="font-size:15px;font-weight:700;cursor:pointer;">
+            <input type="checkbox" name="cron_enabled" value="1" {if $omcr_cron.enabled}checked{/if}>
+            Activer l'envoi automatique des relances paniers via tâche CRON
+          </label>
+          <p class="help-block" style="margin:4px 0 0 20px;">
+            Désactivé par défaut. Tant que cette case n'est pas cochée, aucun e-mail automatique ne part, même si la tâche CRON est déjà programmée sur votre hébergement.
+          </p>
+        </div>
+
+        <div class="row">
+          <div class="col-md-3 form-group">
+            <label>Âge minimum du panier (heures)</label>
+            <input type="number" min="1" max="720" name="cron_min_hours" value="{$omcr_cron.min_hours|intval}" class="form-control">
+            <p class="help-block">Ex. <strong>24 h</strong> : laisse le temps au client de finaliser seul sans pression.</p>
+          </div>
+          <div class="col-md-3 form-group">
+            <label>Âge maximum du panier (jours)</label>
+            <input type="number" min="1" max="90" name="cron_max_days" value="{$omcr_cron.max_days|intval}" class="form-control">
+            <p class="help-block">Ex. <strong>7 j</strong> : évite de déterrer d'anciens paniers lors de l'activation.</p>
+          </div>
+          <div class="col-md-3 form-group">
+            <label>Montant minimum (€ TTC)</label>
+            <input type="number" step="0.01" min="0" name="cron_min_amount" value="{$omcr_cron.min_amount|escape:'html':'UTF-8'}" class="form-control">
+            <p class="help-block">Laissez <strong>0</strong> pour tous les paniers non vides.</p>
+          </div>
+          <div class="col-md-3 form-group">
+            <label>Max. e-mails par passage CRON</label>
+            <input type="number" min="1" max="100" name="cron_max_per_run" value="{$omcr_cron.max_per_run|intval}" class="form-control">
+            <p class="help-block">Lisse les envois SMTP (ex. <strong>15</strong> par exécution).</p>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="col-md-3 form-group">
+            <label>Heure de début d'envoi (0–23h)</label>
+            <input type="number" min="0" max="23" name="cron_hour_start" value="{$omcr_cron.hour_start|intval}" class="form-control">
+          </div>
+          <div class="col-md-3 form-group">
+            <label>Heure de fin d'envoi (1–24h)</label>
+            <input type="number" min="1" max="24" name="cron_hour_end" value="{$omcr_cron.hour_end|intval}" class="form-control">
+            <p class="help-block">Plage recommandée : <strong>9h à 19h</strong> (aucun e-mail envoyé la nuit).</p>
+          </div>
+          <div class="col-md-6 form-group" style="padding-top:22px;">
+            <label style="display:block;font-weight:600;cursor:pointer;margin-bottom:8px;">
+              <input type="checkbox" name="cron_include_voucher" value="1" {if $omcr_cron.include_voucher}checked{/if}>
+              Joindre automatiquement un bon de réduction personnel (valeurs par défaut de l'onglet Paramètres) — <em>décoché par défaut</em>
+            </label>
+            <label style="display:block;font-weight:normal;cursor:pointer;">
+              <input type="checkbox" name="cron_only_newsletter" value="1" {if $omcr_cron.only_newsletter}checked{/if}>
+              Limiter l'envoi automatique aux clients abonnés à la newsletter uniquement
+            </label>
+          </div>
+        </div>
+
+        <div style="margin-top:8px;">
+          <button type="submit" name="submitOmcrCronSettings" class="btn omcr-btn-green">
+            <i class="icon-save"></i> Enregistrer les paramètres CRON
+          </button>
+          <button type="submit" name="submitOmcrCronDryRun" class="btn btn-default" style="margin-left:8px;">
+            <i class="icon-eye-open"></i> Simuler maintenant (sans envoyer d'e-mail)
+          </button>
+        </div>
+      </div>
+    </form>
+
+    {if $omcr_cron_dry_result !== null}
+      <div class="panel" style="border:1px solid #bcd8e8;background:#f8fcff;">
+        <h4 style="margin-top:0;">
+          <i class="icon-eye-open"></i> Résultat de la simulation (Dry-run — 0 e-mail envoyé)
+        </h4>
+        <p>
+          Paniers qui seraient relancés avec les réglages actuels : <strong>{$omcr_cron_dry_result.eligible_found|intval}</strong>
+          {if $omcr_cron_dry_result.skipped > 0}
+            · Ignorés par les filtres anti-harcèlement : <strong>{$omcr_cron_dry_result.skipped|intval}</strong>
+          {/if}
+        </p>
+        {if empty($omcr_cron_dry_result.details)}
+          <div class="alert alert-info" style="margin-bottom:0;">
+            Aucun panier ne correspond actuellement aux critères CRON (âge {$omcr_cron.min_hours|intval} h – {$omcr_cron.max_days|intval} j, non relancé, hors cooldown et non commandé).
+          </div>
+        {else}
+          <div class="table-responsive">
+            <table class="table table-condensed table-striped" style="margin-bottom:0;">
+              <thead>
+                <tr>
+                  <th>Panier</th>
+                  <th>Client</th>
+                  <th>Langue</th>
+                  <th>Dernière modif.</th>
+                  <th>Articles</th>
+                  <th class="text-right">Total TTC</th>
+                </tr>
+              </thead>
+              <tbody>
+                {foreach from=$omcr_cron_dry_result.details item=d}
+                  <tr>
+                    <td><strong>#{$d.id_cart|intval}</strong></td>
+                    <td>{$d.customer|escape:'html':'UTF-8'} <small class="text-muted">({$d.email|escape:'html':'UTF-8'})</small></td>
+                    <td><span class="omcr-badge-lang">{$d.iso_code|escape:'html':'UTF-8'}</span></td>
+                    <td>{$d.date_upd|escape:'html':'UTF-8'}</td>
+                    <td>{$d.items_count|intval}</td>
+                    <td class="text-right"><strong>{$d.total_formatted|escape:'html':'UTF-8'}</strong></td>
+                  </tr>
+                {/foreach}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+      </div>
+    {/if}
+
+    <div class="row">
+      <div class="col-md-8">
+        <div class="omcr-protection-box">
+          <h4 style="margin-top:0;"><i class="icon-link"></i> Configuration de la tâche CRON (tout hébergeur)</h4>
+          <p class="help-block" style="margin-top:0;">
+            Programmez un appel <strong>toutes les heures</strong> (recommandé : <code>0 * * * *</code>) dans le planificateur CRON de votre hébergeur (Infomaniak, OVH, Plesk, cPanel, serveur VPS…) avec l'une des deux méthodes ci-dessous :
+          </p>
+          <div class="form-group">
+            <label>Méthode 1 — URL CRON HTTP (la plus simple sur hébergement mutualisé)</label>
+            <input type="text" class="form-control" readonly value="{$omcr_cron_url|escape:'html':'UTF-8'}" onclick="this.select()">
+            <p class="help-block">Astuce : ajoutez <code>&amp;dry_run=1</code> à la fin de l'URL pour tester le JSON sans rien envoyer.</p>
+          </div>
+          <div class="form-group">
+            <label>Méthode 2 — Commande CLI serveur (crontab)</label>
+            <input type="text" class="form-control" readonly value="{$omcr_cron_cli|escape:'html':'UTF-8'}" onclick="this.select()">
+            <p class="help-block">Options CLI disponibles : <code>--dry-run</code> (simulation) et <code>--id-shop=1</code> (multiboutique).</p>
+          </div>
+          <form method="post" action="{$omcr_module_url|escape:'html':'UTF-8'}&omcr_tab=cron" style="display:inline;">
+            <input type="hidden" name="omcr_token" value="{$omcr_token|escape:'html':'UTF-8'}">
+            <button type="submit" name="submitOmcrCronRegenToken" class="btn btn-xs btn-default" onclick="return confirm('Régénérer le jeton secret ? L\'ancienne URL CRON cessera de fonctionner.');">
+              <i class="icon-refresh"></i> Régénérer le jeton secret CRON
+            </button>
+          </form>
+        </div>
+      </div>
+      <div class="col-md-4">
+        <div class="omcr-protection-box">
+          <h4 style="margin-top:0;"><i class="icon-time"></i> Dernier passage CRON</h4>
+          {if $omcr_cron_last_run}
+            <p style="margin-bottom:6px;"><strong>Date :</strong> {$omcr_cron_last_run.date|escape:'html':'UTF-8'}</p>
+            <p style="margin-bottom:6px;"><strong>Éligibles détectés :</strong> {$omcr_cron_last_run.eligible_found|intval}</p>
+            <p style="margin-bottom:6px;"><strong>Relances envoyées :</strong> <span class="omcr-badge-ok">{$omcr_cron_last_run.sent|intval}</span></p>
+            <p style="margin-bottom:6px;"><strong>Ignorés (protections) :</strong> {$omcr_cron_last_run.skipped|intval}</p>
+            {if $omcr_cron_last_run.errors > 0}
+              <p style="margin-bottom:0;"><strong>Bloqués / erreurs :</strong> <span class="omcr-badge-danger">{$omcr_cron_last_run.errors|intval}</span></p>
+            {/if}
+          {else}
+            <p class="text-muted" style="margin-bottom:0;">Aucune exécution CRON réelle enregistrée pour le moment.</p>
+          {/if}
+        </div>
+      </div>
+    </div>
+
+  {* ==================== TAB 4 : SETTINGS & TEST EMAIL ==================== *}
   {elseif $omcr_active_tab == 'settings'}
     <form method="post" action="{$omcr_module_url|escape:'html':'UTF-8'}&omcr_tab=settings">
       <input type="hidden" name="omcr_token" value="{$omcr_token|escape:'html':'UTF-8'}">

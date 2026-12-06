@@ -32,13 +32,24 @@ class HDCartReminder extends Module
     private const CFG_COOLDOWN_DAYS = 'HDCARTREMINDER_COOLDOWN_DAYS';
     private const CFG_EXCLUDE_ORDERED = 'HDCARTREMINDER_EXCLUDE_ORDERED';
     private const CFG_DEDUP_CUSTOMER = 'HDCARTREMINDER_DEDUP_CUSTOMER';
+    private const CFG_CRON_ENABLED = 'HDCARTREMINDER_CRON_ENABLED';
+    private const CFG_CRON_TOKEN = 'HDCARTREMINDER_CRON_TOKEN';
+    private const CFG_CRON_MIN_HOURS = 'HDCARTREMINDER_CRON_MIN_HOURS';
+    private const CFG_CRON_MAX_DAYS = 'HDCARTREMINDER_CRON_MAX_DAYS';
+    private const CFG_CRON_MIN_AMOUNT = 'HDCARTREMINDER_CRON_MIN_AMOUNT';
+    private const CFG_CRON_MAX_PER_RUN = 'HDCARTREMINDER_CRON_MAX_PER_RUN';
+    private const CFG_CRON_HOUR_START = 'HDCARTREMINDER_CRON_HOUR_START';
+    private const CFG_CRON_HOUR_END = 'HDCARTREMINDER_CRON_HOUR_END';
+    private const CFG_CRON_INCLUDE_VOUCHER = 'HDCARTREMINDER_CRON_INCLUDE_VOUCHER';
+    private const CFG_CRON_ONLY_NEWSLETTER = 'HDCARTREMINDER_CRON_ONLY_NEWSLETTER';
+    private const CFG_CRON_LAST_RUN = 'HDCARTREMINDER_CRON_LAST_RUN';
     private const ADMIN_TAB_CLASS = 'AdminHdCartReminder';
 
     public function __construct()
     {
         $this->name = 'hdcartreminder';
         $this->tab = 'emailing';
-        $this->version = '1.2.3';
+        $this->version = '1.3.0';
         $this->author = 'Hervé D';
         $this->need_instance = 0;
         $this->bootstrap = true;
@@ -46,8 +57,8 @@ class HDCartReminder extends Module
 
         parent::__construct();
 
-        $this->displayName = 'HDCartReminder — Relance Panier Manuelle';
-        $this->description = 'Relance manuelle des paniers abandonnés (unitaire ou par lot), multilingue dynamique (toutes les langues actives du site), anti-doublons & anti-harcèlement, sans remise par défaut et avec option bon de réduction au choix uniquement.';
+        $this->displayName = 'HDCartReminder — Relance Panier (Manuelle & Auto CRON)';
+        $this->description = 'Relance des paniers abandonnés manuelle (unitaire ou par lot) et automatique optionnelle via tâche CRON, multilingue dynamique, anti-doublons & anti-harcèlement, sans remise par défaut et avec option bon de réduction au choix.';
         $this->confirmUninstall = 'Voulez-vous vraiment désinstaller ce module ? L\'historique des relances sera supprimé.';
     }
 
@@ -78,6 +89,7 @@ class HDCartReminder extends Module
         Configuration::updateValue(self::CFG_EXCLUDE_ORDERED, '1');
         Configuration::updateValue(self::CFG_DEDUP_CUSTOMER, '1');
 
+        $this->ensureCronDefaults();
         $this->syncAllActiveLanguageTemplates();
         $this->ensureDefaultLangConfigs();
         $this->installAdminTab();
@@ -114,6 +126,17 @@ class HDCartReminder extends Module
             self::CFG_COOLDOWN_DAYS,
             self::CFG_EXCLUDE_ORDERED,
             self::CFG_DEDUP_CUSTOMER,
+            self::CFG_CRON_ENABLED,
+            self::CFG_CRON_TOKEN,
+            self::CFG_CRON_MIN_HOURS,
+            self::CFG_CRON_MAX_DAYS,
+            self::CFG_CRON_MIN_AMOUNT,
+            self::CFG_CRON_MAX_PER_RUN,
+            self::CFG_CRON_HOUR_START,
+            self::CFG_CRON_HOUR_END,
+            self::CFG_CRON_INCLUDE_VOUCHER,
+            self::CFG_CRON_ONLY_NEWSLETTER,
+            self::CFG_CRON_LAST_RUN,
         ];
         foreach ($keys as $key) {
             Configuration::deleteByName($key);
@@ -210,6 +233,7 @@ class HDCartReminder extends Module
             `voucher_code` VARCHAR(64) NOT NULL DEFAULT "",
             `voucher_summary` VARCHAR(128) NOT NULL DEFAULT "",
             `custom_note` TEXT NULL,
+            `source` VARCHAR(16) NOT NULL DEFAULT "manual",
             `date_sent` DATETIME NOT NULL,
             PRIMARY KEY (`id_log`),
             KEY `idx_cart` (`id_cart`),
@@ -226,6 +250,301 @@ class HDCartReminder extends Module
         ) ENGINE=' . _MYSQL_ENGINE_ . ' DEFAULT CHARSET=utf8mb4;';
 
         return $db->execute($sqlLog) && $db->execute($sqlOptOut);
+    }
+
+    public function ensureSchemaUpToDate(): void
+    {
+        $db = Db::getInstance();
+        $table = _DB_PREFIX_ . self::TABLE_LOG;
+        $hasSource = $db->executeS('SHOW COLUMNS FROM `' . pSQL($table) . '` LIKE \'source\'');
+        if (!is_array($hasSource) || empty($hasSource)) {
+            $db->execute('ALTER TABLE `' . pSQL($table) . '` ADD `source` VARCHAR(16) NOT NULL DEFAULT \'manual\' AFTER `custom_note`');
+        }
+    }
+
+    public function ensureCronDefaults(): void
+    {
+        $defaults = [
+            self::CFG_CRON_ENABLED => '0',
+            self::CFG_CRON_MIN_HOURS => '24',
+            self::CFG_CRON_MAX_DAYS => '7',
+            self::CFG_CRON_MIN_AMOUNT => '0',
+            self::CFG_CRON_MAX_PER_RUN => '15',
+            self::CFG_CRON_HOUR_START => '9',
+            self::CFG_CRON_HOUR_END => '19',
+            self::CFG_CRON_INCLUDE_VOUCHER => '0',
+            self::CFG_CRON_ONLY_NEWSLETTER => '0',
+        ];
+        foreach ($defaults as $key => $val) {
+            if (Configuration::get($key) === false) {
+                Configuration::updateValue($key, $val);
+            }
+        }
+        if (!Configuration::get(self::CFG_CRON_TOKEN)) {
+            Configuration::updateValue(self::CFG_CRON_TOKEN, bin2hex(random_bytes(24)));
+        }
+    }
+
+    /**
+     * @return array{
+     *   enabled: bool,
+     *   token: string,
+     *   min_hours: int,
+     *   max_days: int,
+     *   min_amount: float,
+     *   max_per_run: int,
+     *   hour_start: int,
+     *   hour_end: int,
+     *   include_voucher: bool,
+     *   only_newsletter: bool
+     * }
+     */
+    public function getCronConfig(): array
+    {
+        $this->ensureCronDefaults();
+
+        $minHours = max(1, min(720, (int) Configuration::get(self::CFG_CRON_MIN_HOURS)));
+        $maxDays = max(1, min(90, (int) Configuration::get(self::CFG_CRON_MAX_DAYS)));
+        if (($maxDays * 24) <= $minHours) {
+            $maxDays = (int) ceil(($minHours + 24) / 24);
+        }
+
+        $hourStart = max(0, min(23, (int) Configuration::get(self::CFG_CRON_HOUR_START)));
+        $hourEnd = max(1, min(24, (int) Configuration::get(self::CFG_CRON_HOUR_END)));
+
+        return [
+            'enabled' => (int) Configuration::get(self::CFG_CRON_ENABLED) === 1,
+            'token' => $this->getCronToken(),
+            'min_hours' => $minHours,
+            'max_days' => $maxDays,
+            'min_amount' => max(0.0, (float) Configuration::get(self::CFG_CRON_MIN_AMOUNT)),
+            'max_per_run' => max(1, min(100, (int) Configuration::get(self::CFG_CRON_MAX_PER_RUN))),
+            'hour_start' => $hourStart,
+            'hour_end' => $hourEnd,
+            'include_voucher' => (int) Configuration::get(self::CFG_CRON_INCLUDE_VOUCHER) === 1,
+            'only_newsletter' => (int) Configuration::get(self::CFG_CRON_ONLY_NEWSLETTER) === 1,
+        ];
+    }
+
+    public function getCronToken(): string
+    {
+        $token = trim((string) Configuration::get(self::CFG_CRON_TOKEN));
+        if ($token === '') {
+            $token = bin2hex(random_bytes(24));
+            Configuration::updateValue(self::CFG_CRON_TOKEN, $token);
+        }
+
+        return $token;
+    }
+
+    public function verifyCronToken(string $provided): bool
+    {
+        $expected = $this->getCronToken();
+
+        return $provided !== '' && $expected !== '' && hash_equals($expected, $provided);
+    }
+
+    public function regenerateCronToken(): string
+    {
+        $token = bin2hex(random_bytes(24));
+        Configuration::updateValue(self::CFG_CRON_TOKEN, $token);
+
+        return $token;
+    }
+
+    public function getCronUrl(bool $dryRun = false): string
+    {
+        $params = ['token' => $this->getCronToken()];
+        if ($dryRun) {
+            $params['dry_run'] = '1';
+        }
+
+        return $this->context->link->getModuleLink($this->name, 'cron', $params, true);
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function getCronLastRun(): ?array
+    {
+        $raw = (string) Configuration::get(self::CFG_CRON_LAST_RUN);
+        if ($raw === '') {
+            return null;
+        }
+        $decoded = json_decode($raw, true);
+
+        return is_array($decoded) ? $decoded : null;
+    }
+
+    /**
+     * Execute automated abandoned cart reminders with strict anti-harassment safeguards.
+     *
+     * @return array{
+     *   ok: bool,
+     *   dry_run: bool,
+     *   skipped_reason: string,
+     *   eligible_found: int,
+     *   sent: int,
+     *   skipped: int,
+     *   errors: int,
+     *   details: array<int, array<string, mixed>>,
+     *   timestamp: string
+     * }
+     */
+    public function runCronReminders(bool $dryRun = false, bool $ignoreWindow = false): array
+    {
+        $this->ensureSchemaUpToDate();
+        $this->syncAllActiveLanguageTemplates();
+
+        $cfg = $this->getCronConfig();
+        $nowStr = date('Y-m-d H:i:s');
+        $summary = [
+            'ok' => true,
+            'dry_run' => $dryRun,
+            'skipped_reason' => '',
+            'eligible_found' => 0,
+            'sent' => 0,
+            'skipped' => 0,
+            'errors' => 0,
+            'details' => [],
+            'timestamp' => $nowStr,
+        ];
+
+        if (!$dryRun && !$cfg['enabled']) {
+            $summary['skipped_reason'] = 'cron_disabled';
+            return $summary;
+        }
+
+        if (!$dryRun && !$ignoreWindow) {
+            $currentHour = (int) date('G');
+            $start = $cfg['hour_start'];
+            $end = $cfg['hour_end'];
+            $inWindow = ($start < $end)
+                ? ($currentHour >= $start && $currentHour < $end)
+                : ($currentHour >= $start || $currentHour < $end);
+            if (!$inWindow) {
+                $summary['skipped_reason'] = 'outside_sending_window';
+                return $summary;
+            }
+        }
+
+        // Non-blocking exclusive lock to prevent overlapping CRON executions from double-sending
+        $idShop = (int) $this->context->shop->id;
+        $lockFile = rtrim(sys_get_temp_dir(), '/\\') . '/hdcartreminder_cron_shop_' . $idShop . '.lock';
+        $lockHandle = @fopen($lockFile, 'c+');
+        if ($lockHandle !== false && !flock($lockHandle, LOCK_EX | LOCK_NB)) {
+            fclose($lockHandle);
+            $summary['skipped_reason'] = 'already_running';
+            return $summary;
+        }
+
+        try {
+            $candidates = $this->getAbandonedCarts([
+                'min_hours' => $cfg['min_hours'],
+                'max_days' => $cfg['max_days'],
+                'min_amount' => $cfg['min_amount'],
+                'status' => 'unreminded',
+                'id_lang' => 0,
+                'search' => '',
+                'limit' => max(50, $cfg['max_per_run'] * 3),
+            ]);
+
+            $voucherOpts = [
+                'type' => (string) Configuration::get(self::CFG_VOUCHER_TYPE),
+                'value' => (float) Configuration::get(self::CFG_VOUCHER_VALUE),
+                'days' => (int) Configuration::get(self::CFG_VOUCHER_DAYS),
+                'min_amount' => (float) Configuration::get(self::CFG_VOUCHER_MIN),
+            ];
+
+            $seenEmails = [];
+            foreach ($candidates as $c) {
+                if ($summary['sent'] >= $cfg['max_per_run'] && !$dryRun) {
+                    break;
+                }
+                if ($dryRun && $summary['eligible_found'] >= $cfg['max_per_run']) {
+                    break;
+                }
+
+                $emailNorm = strtolower(trim((string) $c['email']));
+                if (!empty($c['is_optout']) || !empty($c['in_cooldown']) || (int) $c['reminder_count'] > 0) {
+                    $summary['skipped']++;
+                    continue;
+                }
+                if ($cfg['only_newsletter'] && empty($c['newsletter'])) {
+                    $summary['skipped']++;
+                    continue;
+                }
+                if ($emailNorm !== '' && isset($seenEmails[$emailNorm])) {
+                    $summary['skipped']++;
+                    continue;
+                }
+
+                $summary['eligible_found']++;
+                if ($emailNorm !== '') {
+                    $seenEmails[$emailNorm] = true;
+                }
+
+                if ($dryRun) {
+                    $summary['details'][] = [
+                        'id_cart' => (int) $c['id_cart'],
+                        'email' => (string) $c['email'],
+                        'customer' => trim((string) $c['firstname'] . ' ' . (string) $c['lastname']),
+                        'iso_code' => (string) $c['iso_code'],
+                        'date_upd' => (string) $c['date_upd'],
+                        'total_formatted' => (string) $c['total_formatted'],
+                        'items_count' => (int) $c['items_count'],
+                        'status' => 'would_send',
+                    ];
+                    continue;
+                }
+
+                // Always enforce $allowResend = false in CRON mode (strict anti-harassment)
+                $res = $this->sendCartReminder(
+                    (int) $c['id_cart'],
+                    $cfg['include_voucher'],
+                    $voucherOpts,
+                    '',
+                    false,
+                    'cron'
+                );
+
+                if ($res['ok']) {
+                    $summary['sent']++;
+                    $summary['details'][] = [
+                        'id_cart' => (int) $c['id_cart'],
+                        'email' => (string) $c['email'],
+                        'status' => 'sent',
+                        'message' => $res['message'],
+                    ];
+                } else {
+                    $summary['errors']++;
+                    $summary['details'][] = [
+                        'id_cart' => (int) $c['id_cart'],
+                        'email' => (string) $c['email'],
+                        'status' => 'blocked_or_error',
+                        'message' => $res['message'],
+                    ];
+                }
+            }
+
+            if (!$dryRun) {
+                Configuration::updateValue(self::CFG_CRON_LAST_RUN, json_encode([
+                    'date' => $nowStr,
+                    'eligible_found' => $summary['eligible_found'],
+                    'sent' => $summary['sent'],
+                    'skipped' => $summary['skipped'],
+                    'errors' => $summary['errors'],
+                    'skipped_reason' => $summary['skipped_reason'],
+                ]));
+            }
+        } finally {
+            if ($lockHandle !== false) {
+                flock($lockHandle, LOCK_UN);
+                fclose($lockHandle);
+            }
+        }
+
+        return $summary;
     }
 
     public function syncAllActiveLanguageTemplates(): void
@@ -558,15 +877,18 @@ class HDCartReminder extends Module
 
     public function getContent(): string
     {
-        // Auto-ensure Orders -> Relance panier tab and active language mail templates exist
+        // Auto-ensure Orders -> Relance panier tab, schema, cron defaults and active language mail templates exist
         if ((int) Tab::getIdFromClassName(self::ADMIN_TAB_CLASS) <= 0) {
             $this->installAdminTab();
         }
+        $this->ensureSchemaUpToDate();
+        $this->ensureCronDefaults();
         $this->syncAllActiveLanguageTemplates();
 
         $notifications = [];
+        $cronDryRunResult = null;
         $activeTab = (string) Tools::getValue('omcr_tab', 'carts');
-        if (!in_array($activeTab, ['carts', 'history', 'settings'], true)) {
+        if (!in_array($activeTab, ['carts', 'history', 'cron', 'settings'], true)) {
             $activeTab = 'carts';
         }
 
@@ -574,7 +896,7 @@ class HDCartReminder extends Module
             if (!$this->isValidAdminToken()) {
                 $notifications[] = ['type' => 'danger', 'text' => 'Jeton de sécurité invalide. Veuillez recharger la page et réessayer.'];
             } else {
-                $this->handlePostActions($notifications, $activeTab);
+                $this->handlePostActions($notifications, $activeTab, $cronDryRunResult);
             }
         }
 
@@ -643,6 +965,12 @@ class HDCartReminder extends Module
                 'exclude_ordered' => $this->isExcludeOrderedEnabled(),
                 'dedup_customer' => $this->isDedupCustomerEnabled(),
             ],
+            'omcr_cron' => $this->getCronConfig(),
+            'omcr_cron_url' => $this->getCronUrl(false),
+            'omcr_cron_dry_url' => $this->getCronUrl(true),
+            'omcr_cron_cli' => 'php ' . rtrim($this->local_path, '/') . '/cron.php --token=' . $this->getCronToken(),
+            'omcr_cron_last_run' => $this->getCronLastRun(),
+            'omcr_cron_dry_result' => $cronDryRunResult,
             'omcr_admin_email' => (string) $this->context->employee->email,
             'omcr_accent_color' => $this->getAccentColor(),
             'omcr_version' => $this->version,
@@ -657,7 +985,10 @@ class HDCartReminder extends Module
             || Tools::isSubmit('submitOmcrSendBatch')
             || Tools::isSubmit('submitOmcrSettings')
             || Tools::isSubmit('submitOmcrSendTest')
-            || Tools::isSubmit('submitOmcrRemoveOptout');
+            || Tools::isSubmit('submitOmcrRemoveOptout')
+            || Tools::isSubmit('submitOmcrCronSettings')
+            || Tools::isSubmit('submitOmcrCronDryRun')
+            || Tools::isSubmit('submitOmcrCronRegenToken');
     }
 
     private function getModuleSecret(): string
@@ -695,8 +1026,9 @@ class HDCartReminder extends Module
 
     /**
      * @param array<int, array{type: string, text: string}> $notifications
+     * @param array<string, mixed>|null $cronDryRunResult
      */
-    private function handlePostActions(array &$notifications, string &$activeTab): void
+    private function handlePostActions(array &$notifications, string &$activeTab, ?array &$cronDryRunResult = null): void
     {
         // 1. Send single cart reminder (without voucher by default, or with voucher if explicitly checked)
         if (Tools::isSubmit('submitOmcrSendSingle')) {
@@ -888,6 +1220,63 @@ class HDCartReminder extends Module
                 Db::getInstance()->delete(self::TABLE_OPTOUT, 'id_optout = ' . $idOptout);
                 $notifications[] = ['type' => 'success', 'text' => 'Adresse retirée de la liste de désinscription.'];
             }
+            return;
+        }
+
+        // 6. Save CRON automation settings
+        if (Tools::isSubmit('submitOmcrCronSettings')) {
+            $activeTab = 'cron';
+            $enabled = (int) Tools::getValue('cron_enabled', 0) === 1 ? '1' : '0';
+            $minHours = max(1, min(720, (int) Tools::getValue('cron_min_hours', 24)));
+            $maxDays = max(1, min(90, (int) Tools::getValue('cron_max_days', 7)));
+            if (($maxDays * 24) <= $minHours) {
+                $maxDays = (int) ceil(($minHours + 24) / 24);
+            }
+            $minAmount = max(0.0, (float) str_replace(',', '.', (string) Tools::getValue('cron_min_amount', '0')));
+            $maxPerRun = max(1, min(100, (int) Tools::getValue('cron_max_per_run', 15)));
+            $hourStart = max(0, min(23, (int) Tools::getValue('cron_hour_start', 9)));
+            $hourEnd = max(1, min(24, (int) Tools::getValue('cron_hour_end', 19)));
+            $includeVoucher = (int) Tools::getValue('cron_include_voucher', 0) === 1 ? '1' : '0';
+            $onlyNewsletter = (int) Tools::getValue('cron_only_newsletter', 0) === 1 ? '1' : '0';
+
+            Configuration::updateValue(self::CFG_CRON_ENABLED, $enabled);
+            Configuration::updateValue(self::CFG_CRON_MIN_HOURS, (string) $minHours);
+            Configuration::updateValue(self::CFG_CRON_MAX_DAYS, (string) $maxDays);
+            Configuration::updateValue(self::CFG_CRON_MIN_AMOUNT, (string) $minAmount);
+            Configuration::updateValue(self::CFG_CRON_MAX_PER_RUN, (string) $maxPerRun);
+            Configuration::updateValue(self::CFG_CRON_HOUR_START, (string) $hourStart);
+            Configuration::updateValue(self::CFG_CRON_HOUR_END, (string) $hourEnd);
+            Configuration::updateValue(self::CFG_CRON_INCLUDE_VOUCHER, $includeVoucher);
+            Configuration::updateValue(self::CFG_CRON_ONLY_NEWSLETTER, $onlyNewsletter);
+
+            $notifications[] = [
+                'type' => 'success',
+                'text' => $enabled === '1'
+                    ? 'Paramètres CRON enregistrés : la relance automatique est ACTIVÉE.'
+                    : 'Paramètres CRON enregistrés : la relance automatique est DÉSACTIVÉE.',
+            ];
+            return;
+        }
+
+        // 7. Dry-run simulation directly from Back-Office (zero emails sent)
+        if (Tools::isSubmit('submitOmcrCronDryRun')) {
+            $activeTab = 'cron';
+            $cronDryRunResult = $this->runCronReminders(true, true);
+            $notifications[] = [
+                'type' => 'info',
+                'text' => 'Simulation terminée (aucun e-mail envoyé) : ' . (int) $cronDryRunResult['eligible_found'] . ' panier(s) éligible(s) à relancer selon vos réglages actuels.',
+            ];
+            return;
+        }
+
+        // 8. Regenerate secret CRON token
+        if (Tools::isSubmit('submitOmcrCronRegenToken')) {
+            $activeTab = 'cron';
+            $this->regenerateCronToken();
+            $notifications[] = [
+                'type' => 'warning',
+                'text' => 'Nouveau jeton secret CRON généré. Pensez à mettre à jour l\'URL ou la commande dans votre planificateur CRON.',
+            ];
         }
     }
 
@@ -924,7 +1313,8 @@ class HDCartReminder extends Module
         bool $includeVoucher = false,
         array $voucherOpts = [],
         string $customNote = '',
-        bool $allowResend = false
+        bool $allowResend = false,
+        string $source = 'manual'
     ): array {
         if ($idCart <= 0) {
             return ['ok' => false, 'message' => 'Identifiant panier invalide.'];
@@ -1127,6 +1517,9 @@ class HDCartReminder extends Module
             return ['ok' => false, 'message' => 'Échec de l\'envoi de l\'e-mail vers ' . $customer->email . '.'];
         }
 
+        $this->ensureSchemaUpToDate();
+        $sourceClean = ($source === 'cron') ? 'cron' : 'manual';
+
         Db::getInstance()->insert(self::TABLE_LOG, [
             'id_cart' => $idCart,
             'id_customer' => (int) $customer->id,
@@ -1138,6 +1531,7 @@ class HDCartReminder extends Module
             'voucher_code' => pSQL($voucherCode),
             'voucher_summary' => pSQL($voucherSummary),
             'custom_note' => pSQL($customNote),
+            'source' => pSQL($sourceClean),
             'date_sent' => date('Y-m-d H:i:s'),
         ]);
 
