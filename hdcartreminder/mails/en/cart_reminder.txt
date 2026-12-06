@@ -1,0 +1,16 @@
+{greeting_txt}
+
+{intro_message_txt}
+{custom_note_txt}
+{items_heading_txt} :
+{cart_items_txt}
+{total_label_txt} : {cart_total}
+{voucher_block_txt}
+{cta_label_txt} :
+{recover_url}
+
+{signature_txt}
+
+--
+{shop_name_txt} ({shop_url})
+{optout_label_txt} : {optout_url}
